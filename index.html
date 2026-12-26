@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>House tour · 360°</title>
+<style>
+  :root { --ink:#f7f3ec; --glass:rgba(22,20,18,.55); --line:rgba(255,255,255,.18); }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html,body { height:100%; background:#111; color:var(--ink); overflow:hidden;
+    font:500 15px/1.35 -apple-system,BlinkMacSystemFont,"Avenir Next","Segoe UI",sans-serif; }
+  canvas { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; cursor:grab; }
+  canvas.drag { cursor:grabbing; }
+  #hs { position:fixed; inset:0; pointer-events:none; }
+  .arrow { position:absolute; width:76px; height:76px; margin:-38px 0 0 -38px; pointer-events:auto; cursor:pointer;
+    border-radius:50%; background:rgba(255,255,255,.16); border:2px solid rgba(255,255,255,.85);
+    backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); transition:background .2s, transform .2s; }
+  .arrow svg { width:100%; height:100%; }
+  .arrow:hover { background:rgba(255,255,255,.34); transform:scale(1.08); }
+  .arrow span { position:absolute; left:50%; top:84px; transform:translateX(-50%); white-space:nowrap; font-size:13px;
+    padding:4px 10px; border-radius:999px; background:var(--glass); border:1px solid var(--line); }
+  #top { position:fixed; left:16px; top:calc(14px + env(safe-area-inset-top)); display:flex; gap:10px; align-items:center; }
+  .pill { padding:9px 14px; border-radius:999px; background:var(--glass); border:1px solid var(--line);
+    backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
+  #room { font-weight:650; font-size:17px; letter-spacing:.2px; }
+  #btns { position:fixed; right:16px; top:calc(14px + env(safe-area-inset-top)); display:flex; gap:8px; }
+  button { font:inherit; color:var(--ink); cursor:pointer; padding:9px 13px; border-radius:999px;
+    background:var(--glass); border:1px solid var(--line); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
+  button.on { background:rgba(255,255,255,.28); }
+  #map { position:fixed; left:16px; bottom:calc(16px + env(safe-area-inset-bottom)); width:min(30vw,170px);
+    padding:8px; border-radius:16px; background:var(--glass); border:1px solid var(--line);
+    backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }
+  #map .wrap { position:relative; }
+  #map img { width:100%; display:block; border-radius:8px; }
+  #map .dot { position:absolute; width:12px; height:12px; margin:-6px 0 0 -6px; border-radius:50%; cursor:pointer;
+    background:#c9a36a; border:2px solid #fff; }
+  #map .dot.cur { background:#e5533d; width:14px; height:14px; margin:-7px 0 0 -7px; }
+  #cone { position:absolute; width:0; height:0; pointer-events:none; }
+  #cone div { position:absolute; left:-22px; top:-44px; width:44px; height:44px;
+    background:conic-gradient(from -30deg at 50% 100%, rgba(229,83,61,.55) 0 60deg, transparent 60deg);
+    transform-origin:50% 100%; }
+  #hint { position:fixed; left:50%; bottom:calc(22px + env(safe-area-inset-bottom)); transform:translateX(-50%);
+    transition:opacity .8s; white-space:nowrap; }
+  #load { position:fixed; inset:0; display:grid; place-items:center; background:#111; transition:opacity .6s; z-index:9; }
+  #load div { width:44px; height:44px; border-radius:50%; border:3px solid rgba(255,255,255,.2); border-top-color:#fff;
+    animation:spin 1s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  @media (max-width:560px) { #map { width:118px; } .arrow { width:64px; height:64px; margin:-32px 0 0 -32px; }
+    .arrow span { top:70px; }
+    #btns { right:12px; gap:6px; } button { padding:7px 11px; font-size:13px; }
+    #top { left:12px; top:calc(58px + env(safe-area-inset-top)); } #room { font-size:16px; }
+    #hint { white-space:normal; text-align:center; width:calc(100% - 32px); font-size:13px;
+      top:calc(108px + env(safe-area-inset-top)); bottom:auto; } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hs"></div>
+<div id="top"><div class="pill" id="room">Loading…</div></div>
+<div id="btns"><button id="bRot" title="Slow auto-turn">Auto-turn</button><button id="bMap" class="on">Map</button><button id="bFs">Full screen</button></div>
+<div id="map"><div class="wrap"><img src="plan.svg" alt="House plan"><div id="cone"><div></div></div></div></div>
+<div class="pill" id="hint">Drag to look around · pinch to zoom · tap the arrows to walk</div>
+<div id="load"><div></div></div>
+<script>
+"use strict";
+const cv = document.getElementById("c");
+const gl = cv.getContext("webgl", { antialias: false, premultipliedAlpha: false });
+if (!gl) document.getElementById("room").textContent = "This browser cannot show the 360° view (WebGL is off).";
+const maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+const mobile = matchMedia("(pointer: coarse)").matches;
+const tier = (!mobile && maxTex >= 8192) ? "8k" : (maxTex >= 8192 ? "6k" : "4k");
+
+const VS = "attribute vec2 p; varying vec2 v; void main(){ v=p; gl_Position=vec4(p,0.,1.); }";
+const FS = `precision highp float; varying vec2 v;
+uniform sampler2D t0, t1; uniform float mixv, yaw, pitch, th, tv;
+const float PI = 3.14159265359;
+vec4 smp(sampler2D t, vec3 d){ float lon = atan(d.x, d.y); float lat = asin(clamp(d.z,-1.,1.));
+  return texture2D(t, vec2(0.5 + lon/(2.*PI), 0.5 - lat/PI)); }
+void main(){
+  vec3 c = normalize(vec3(v.x*th, 1.0, v.y*tv));          // right, forward, up
+  float cp = cos(pitch), sp = sin(pitch);
+  c = vec3(c.x, c.y*cp - c.z*sp, c.y*sp + c.z*cp);         // pitch about the right axis
+  float cy = cos(yaw), sy = sin(yaw);
+  vec3 d = vec3(c.x*cy + c.y*sy, -c.x*sy + c.y*cy, c.z);    // yaw: clockwise from +Y toward +X
+  gl_FragColor = mix(smp(t0, d), smp(t1, d), mixv); }`;
+function sh(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(s); return s; }
+const pr = gl.createProgram();
+gl.attachShader(pr, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, FS));
+gl.linkProgram(pr); gl.useProgram(pr);
+const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+const pl = gl.getAttribLocation(pr, "p"); gl.enableVertexAttribArray(pl); gl.vertexAttribPointer(pl, 2, gl.FLOAT, false, 0, 0);
+const U = {}; ["t0","t1","mixv","yaw","pitch","th","tv"].forEach(n => U[n] = gl.getUniformLocation(pr, n));
+gl.uniform1i(U.t0, 0); gl.uniform1i(U.t1, 1);
+function tex() { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t; }
+let T = [tex(), tex()];
+function upload(t, img) { gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, img);
+  dirty = true; }
+const cache = {};
+function load(k, q) {            // q: "4k" (fast first view) or the device tier (sharp)
+  q = q || "4k"; const key = k + q; if (cache[key]) return cache[key];
+  return cache[key] = fetch(`pano/${k}_${q}.jpg`).then(r => { if (!r.ok) throw r.status; return r.blob(); })
+    .then(b => self.createImageBitmap ? createImageBitmap(b) : new Promise((res, rej) => {
+      const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = URL.createObjectURL(b); }));
+}
+let hiTok = 0;
+function sharpen(k) {            // swap in the sharp version once it has arrived (no visible jump)
+  if (tier === "4k") return; const tok = ++hiTok;
+  load(k, tier).then(img => { if (tok === hiTok && cur === k && !busy) upload(T[0], img); }).catch(() => {});
+}
+
+// view state (radians)
+let yaw = 0, pitch = 0, hfov = 1.5, mixv = 0, autoT = false, last = performance.now(), idle = 0, dirty = true;
+let vyaw = 0, vpitch = 0, sig = "";
+let tour, cur = null, busy = false;
+const D2R = Math.PI / 180;
+function fovs() {            // hfov is the field of view across the longer side of the screen
+  const a = cv.width / cv.height, t = Math.tan(Math.min(hfov, 2.0) / 2);
+  return a >= 1 ? [t, t / a] : [t * a, t]; }
+function resize() { const r = Math.min(devicePixelRatio || 1, 2); cv.width = innerWidth * r; cv.height = innerHeight * r;
+  gl.viewport(0, 0, cv.width, cv.height); }
+addEventListener("resize", () => { resize(); dirty = true; }); resize();
+
+function draw() {
+  const [th, tv] = fovs();
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, T[0]);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, T[1]);
+  gl.uniform1f(U.mixv, mixv); gl.uniform1f(U.yaw, yaw); gl.uniform1f(U.pitch, pitch);
+  gl.uniform1f(U.th, th); gl.uniform1f(U.tv, tv);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  placeHotspots(th, tv); placeCone();
+}
+function loop(now) { const dt = Math.min(0.05, (now - last) / 1000); last = now; idle += dt;
+  if (autoT && !drag && !busy) yaw += dt * 0.07;            // slow: one turn in about 90 s
+  if (!drag && (Math.abs(vyaw) > 1e-4 || Math.abs(vpitch) > 1e-4)) {    // gentle glide after letting go
+    yaw += vyaw * dt; pitch = Math.max(-1.45, Math.min(1.45, pitch + vpitch * dt));
+    const k = Math.exp(-dt * 4.5); vyaw *= k; vpitch *= k; }
+  const s2 = [yaw, pitch, hfov, mixv, cv.width, cv.height].join();
+  if (s2 !== sig || dirty) { sig = s2; dirty = false; draw(); }
+  requestAnimationFrame(loop); }
+
+// hotspots
+const hsBox = document.getElementById("hs");
+let hsEls = [];
+const ARW = '<svg viewBox="0 0 76 76"><path d="M38 20 L54 40 H44 V56 H32 V40 H22 Z" fill="#fff"/></svg>';
+function buildHotspots() { hsBox.innerHTML = ""; hsEls = tour.spots[cur].links.map(h => {
+  const e = document.createElement("div"); e.className = "arrow"; e.innerHTML = ARW + `<span>${h.label}</span>`;
+  e.onclick = ev => { ev.stopPropagation(); go(h.to, h); }; hsBox.appendChild(e); return { e, h }; }); }
+function placeHotspots(th, tv) {
+  for (const { e, h } of hsEls) {
+    const y = h.yaw * D2R, p = h.pitch * D2R;
+    let d = [Math.sin(y) * Math.cos(p), Math.cos(y) * Math.cos(p), Math.sin(p)];   // world: x, y, z
+    // inverse yaw then inverse pitch -> camera (right, forward, up)
+    const cy = Math.cos(yaw), sy = Math.sin(yaw);
+    let r = d[0] * cy - d[1] * sy, f = d[0] * sy + d[1] * cy, u = d[2];
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const f2 = f * cp + u * sp, u2 = -f * sp + u * cp;
+    if (f2 <= 0.05) { e.style.display = "none"; continue; }
+    const x = (r / f2) / th, yv = (u2 / f2) / tv;
+    if (Math.abs(x) > 1.3 || Math.abs(yv) > 1.3) { e.style.display = "none"; continue; }
+    e.style.display = ""; e.style.left = ((x + 1) / 2 * innerWidth) + "px"; e.style.top = ((1 - yv) / 2 * innerHeight) + "px";
+    e.querySelector("svg").style.transform = `rotateX(${Math.min(60, -h.pitch * 1.6 + pitch / D2R)}deg)`;
+  }
+}
+
+// map
+const mapEl = document.getElementById("map"), wrap = mapEl.querySelector(".wrap"), cone = document.getElementById("cone");
+let PJ, dots = {};
+function mapPos(s) { return [(s.x - PJ.x0) / PJ.w * 100, (PJ.y1 - s.y) / PJ.h * 100]; }
+function buildMap() { for (const [k, s] of Object.entries(tour.spots)) { const d = document.createElement("div");
+  d.className = "dot"; d.title = s.label; const [x, y] = mapPos(s); d.style.left = x + "%"; d.style.top = y + "%";
+  d.onclick = () => go(k); wrap.appendChild(d); dots[k] = d; } }
+function placeCone() { if (!cur) return; const [x, y] = mapPos(tour.spots[cur]);
+  cone.style.left = x + "%"; cone.style.top = y + "%"; cone.firstChild.style.transform = `rotate(${yaw / D2R}deg)`; }
+
+// navigation: turn toward the arrow, then a slow glide (zoom + dissolve) into the next spot
+const ease = t => t < .5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+function anim(ms, fn) { return new Promise(res => { const t0 = performance.now();
+  (function step(n) { const t = Math.min(1, (n - t0) / ms); fn(ease(t)); t < 1 ? requestAnimationFrame(step) : res(); })(t0); }); }
+function wrapA(a) { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; }
+async function go(k, h) {
+  if (busy || k === cur) return; busy = true;
+  const imgP = load(k);
+  const y0 = yaw, p0 = pitch, f0 = hfov; vyaw = vpitch = 0;
+  if (h) { const dy = wrapA(h.yaw * D2R - yaw); await anim(900, t => { yaw = y0 + dy * t; pitch = p0 + (-0.08 - p0) * t; }); }
+  const img = await imgP;
+  hiTok++; upload(T[1], img);
+  const fs = hfov;
+  if (h) await anim(1700, t => { hfov = fs * (1 - 0.28 * t); mixv = t; });
+  else { const ys = yaw, dv = wrapA(tour.spots[k].view * D2R - yaw);        // map jump: turn to the room's best view while dissolving
+    await anim(1500, t => { yaw = ys + dv * t; pitch = p0 * (1 - t); mixv = t; }); }
+  [T[0], T[1]] = [T[1], T[0]]; mixv = 0;
+  setSpot(k);
+  const fe = hfov, ye = yaw, dt = (h && tour.spots[k].turn) ? wrapA(tour.spots[k].view * D2R - yaw) : 0;
+  await anim(dt ? 1400 : 700, t => { hfov = fe + (f0 - fe) * t; yaw = ye + dt * t; });
+  busy = false;
+  sharpen(k);
+  tour.spots[k].links.forEach(l => load(l.to));      // preload neighbours (fast versions) for the next glide
+}
+function setSpot(k) { cur = k; dirty = true; document.getElementById("room").textContent = tour.spots[k].label;
+  for (const [n, d] of Object.entries(dots)) d.classList.toggle("cur", n === k); buildHotspots();
+  history.replaceState(null, "", "#" + k); }
+
+// input
+let drag = null;
+cv.addEventListener("pointerdown", e => { drag = { x: e.clientX, y: e.clientY, yaw, pitch, t: performance.now(), py: yaw, pp: pitch };
+  vyaw = vpitch = 0; cv.classList.add("drag"); cv.setPointerCapture(e.pointerId); hideHint(); });
+cv.addEventListener("pointermove", e => { if (!drag || pinch) return; const k = hfov / Math.max(innerWidth, innerHeight);
+  yaw = drag.yaw - (e.clientX - drag.x) * k; pitch = Math.max(-1.45, Math.min(1.45, drag.pitch + (e.clientY - drag.y) * k));
+  const n = performance.now(), dt = Math.max(0.008, (n - drag.t) / 1000);
+  vyaw = 0.7 * vyaw + 0.3 * (yaw - drag.py) / dt; vpitch = 0.7 * vpitch + 0.3 * (pitch - drag.pp) / dt;
+  drag.t = n; drag.py = yaw; drag.pp = pitch; });
+const end = () => { if (drag && performance.now() - drag.t > 80) vyaw = vpitch = 0;   // held still: no glide
+  vyaw = Math.max(-3, Math.min(3, vyaw)); vpitch = Math.max(-2, Math.min(2, vpitch));
+  drag = null; cv.classList.remove("drag"); };
+cv.addEventListener("pointerup", end); cv.addEventListener("pointercancel", end);
+cv.addEventListener("wheel", e => { e.preventDefault(); hfov = Math.max(0.4, Math.min(1.9, hfov * Math.exp(e.deltaY * 0.0012))); }, { passive: false });
+let pinch = null;
+cv.addEventListener("touchstart", e => { if (e.touches.length === 2) { const [a, b] = e.touches;
+  pinch = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), f: hfov }; } }, { passive: true });
+cv.addEventListener("touchmove", e => { if (pinch && e.touches.length === 2) { const [a, b] = e.touches;
+  const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); hfov = Math.max(0.4, Math.min(1.9, pinch.f * pinch.d / d)); } }, { passive: true });
+cv.addEventListener("touchend", e => { if (e.touches.length < 2) pinch = null; });
+addEventListener("keydown", e => { if (e.key === "ArrowLeft") yaw -= .08; if (e.key === "ArrowRight") yaw += .08;
+  if (e.key === "ArrowUp") pitch = Math.min(1.45, pitch + .06); if (e.key === "ArrowDown") pitch = Math.max(-1.45, pitch - .06); });
+const hint = document.getElementById("hint"); let hintGone = false;
+setTimeout(() => hideHint(), 7000);
+function hideHint() { if (!hintGone) { hintGone = true; setTimeout(() => hint.style.opacity = 0, 1200); } }
+document.getElementById("bRot").onclick = e => { autoT = !autoT; e.target.classList.toggle("on", autoT); };
+document.getElementById("bMap").onclick = e => { const on = mapEl.style.display === "none"; mapEl.style.display = on ? "" : "none";
+  e.target.classList.toggle("on", on); };
+document.getElementById("bFs").onclick = () => { const d = document.documentElement;
+  if (!document.fullscreenElement) (d.requestFullscreen || d.webkitRequestFullscreen || (() => {})).call(d);
+  else document.exitFullscreen(); };
+
+// start
+Promise.all([fetch("tour.json").then(r => r.json()), fetch("plan.json").then(r => r.json())]).then(async ([t, pj]) => {
+  tour = t; PJ = pj; buildMap();
+  const k = (location.hash.slice(1) in tour.spots) ? location.hash.slice(1) : tour.start;
+  const img = await load(k); upload(T[0], img); upload(T[1], img); yaw = (tour.spots[k].view || 0) * D2R; setSpot(k); sharpen(k);
+  document.getElementById("load").style.opacity = 0; setTimeout(() => document.getElementById("load").remove(), 700);
+  tour.spots[k].links.forEach(l => load(l.to));
+  requestAnimationFrame(loop);
+});
+</script>
+</body>
+</html>
