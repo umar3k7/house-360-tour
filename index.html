@@ -241,7 +241,8 @@ document.getElementById("bFs").onclick = () => { const d = document.documentElem
 Promise.all([fetch("tour.json").then(r => r.json()), fetch("plan.json").then(r => r.json())]).then(async ([t, pj]) => {
   tour = t; PJ = pj; buildMap();
   const k = (location.hash.slice(1) in tour.spots) ? location.hash.slice(1) : tour.start;
-  const img = await load(k); upload(T[0], img); upload(T[1], img); yaw = (tour.spots[k].view || 0) * D2R; setSpot(k); sharpen(k);
+  const img = await load(k, "2k"); upload(T[0], img); upload(T[1], img); yaw = (tour.spots[k].view || 0) * D2R; setSpot(k);
+  load(k).then(i => { if (cur === k && !busy) { upload(T[0], i); upload(T[1], i); dirty = true; } sharpen(k); }).catch(() => sharpen(k));   // tiny first image, then 4K, then the device tier
   document.getElementById("load").style.opacity = 0; setTimeout(() => document.getElementById("load").remove(), 700);
   tour.spots[k].links.forEach(l => load(l.to));
   requestAnimationFrame(loop);
